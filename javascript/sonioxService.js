@@ -7,6 +7,7 @@
  *   （舊做法「第一則訊息帶 api_key」在 2027-01-15 後會被拒。兩邊都帶且 key 不同也會被拒。）
  * - 結果以 token 為單位傳回。is_final=true 表示已確認，false 表示暫定（可能被下一則訊息取代）。
  * - 端點偵測會以 <end> token 的形式傳送。一則訊息可能夾帶多個 <end>，需逐一就地斷句。
+ * - 斷線時先接回原本的 stream（enable_reconnect），接不回去才開新的。見 connectSocket。
  */
 
 import { getLang, getSonioxEndpointSettings } from "./config.js";
@@ -63,6 +64,7 @@ let globalOnTranscriptUpdate = null;
 // Audio Context 相關變數
 // 音訊路徑在開始時建一次，直到停止才拆。斷線重連只重接 socket，
 // 這段期間的音訊先存在 pendingAudioChunks，接上後補送，不會掉話。
+// 接回原本的 stream 時，斷線前送出但伺服器沒收到的部分另外從 streamResume.sent 補送。
 let audioContext = null;
 let mediaStreamSource = null;
 let highpassNode = null;
@@ -72,6 +74,27 @@ let sinkGainNode = null;
 let isConfigured = false;          // config JSON 已送出，可以送音訊
 let sentEndpointSettings = null;   // 這條連線送出的端點偵測值（斷句診斷用）
 let pendingAudioChunks = [];
+
+// 接回 stream 需要的狀態。一條 stream 一份，開新 stream 時重設（resetStreamResume）。
+//   token / url：伺服器第一則 reconnect 訊息給的。token 每次接回都會換新。null 表示接不回去。
+//   authKey：開這條 stream 用的 key。臨時 token 過期或用過了，仍能接回自己開的 stream。
+//   lastSeq：處理過的最後一則回應的 seq。
+//   requestNo / sent：start request 之後送出的訊息從 1 編號；pong 確認前都留著，接回時補送。
+//   pings：還沒等到 pong 的 ping，記下送 ping 時已送出幾則訊息。
+//   disconnectedAt：這次斷線的時間，接回成功後歸零。
+const streamResume = {
+  token: null,
+  url: null,
+  authKey: null,
+  lastSeq: 0,
+  requestNo: 0,
+  sent: [],
+  pings: [],
+  pingId: 0,
+  pingTimer: null,
+  attemptTimer: null,
+  disconnectedAt: 0,
+};
 
 // 每次開始 / 停止都 +1。舊連線、舊計時器、舊音訊回呼都靠這個判斷自己已經過期，
 // 不必一個個去拔 handler。
@@ -84,6 +107,20 @@ const MAX_RETRIES = 10;
 const RETRY_DELAY_MS = 800;
 // 斷線期間最多存多少音訊。一塊約 0.1 秒，200 塊約 20 秒；再多就算接回來也太晚了。
 const PENDING_CHUNK_LIMIT = 200;
+
+// Soniox 的 stream reconnect（https://docs.soniox.com/stt/rt/stream-reconnect）。
+// 斷線後 stream 會等一個 idle_timeout_ms（預設 20 秒，這裡不改）讓我們接回。
+//   RESUME_WINDOW_MS：從斷線算起，超過就不再接回，改開新的 stream。比 20 秒少一點留餘裕。
+//   RESUME_ATTEMPT_TIMEOUT_MS：每次接回最多等多久 reconnected（官方建議 idle timeout 的 1/4）。
+//   PING_INTERVAL_MS：官方建議每 idle timeout 的 1/4 ping 一次，送音訊時也要。
+//   PONG_TIMEOUT_MS：ping 後這麼久沒有 pong，就當成連線已經死了，主動接回。
+//   SENT_BUFFER_LIMIT：送出後等 pong 確認的訊息最多留幾則。一塊約 0.1 秒，1200 塊約 2 分鐘；
+//     正常情況 pong 每 5 秒會清一次，只有在背景分頁計時器被放慢時才會留比較多。
+const RESUME_WINDOW_MS = 18000;
+const RESUME_ATTEMPT_TIMEOUT_MS = 5000;
+const PING_INTERVAL_MS = 5000;
+const PONG_TIMEOUT_MS = 8000;
+const SENT_BUFFER_LIMIT = 1200;
 
 // #endregion
 
@@ -318,7 +355,93 @@ function sendAudioChunk(ws, buffer) {
       levelAccN = 0;
     }
   }
-  ws.send(buffer);
+  sendRequest(ws, buffer);
+}
+
+/**
+ * 送出 start request 之後的一則訊息（音訊、結束串流的空字串），編號後留到 pong 確認為止。
+ * ping 不經過這裡：它不算在伺服器的 last_request 裡。
+ */
+function sendRequest(ws, data) {
+  ws.send(data);
+  streamResume.requestNo++;
+  streamResume.sent.push({ n: streamResume.requestNo, data });
+  if (streamResume.sent.length > SENT_BUFFER_LIMIT) streamResume.sent.shift();
+}
+
+/** 伺服器已經收到第 n 則（含）以前的訊息，不必再留。 */
+function dropConfirmedRequests(n) {
+  const sent = streamResume.sent;
+  let i = 0;
+  while (i < sent.length && sent[i].n <= n) i++;
+  if (i) sent.splice(0, i);
+}
+
+/** 開新 stream 時重設接回用的狀態。authKey 為 null 表示停止。 */
+function resetStreamResume(authKey) {
+  stopPing();
+  clearResumeAttemptTimer();
+  Object.assign(streamResume, {
+    token: null, url: null, authKey, lastSeq: 0, requestNo: 0, sent: [], disconnectedAt: 0,
+  });
+}
+
+/** 這條 stream 接不回去了（出錯、放棄）。 */
+function clearStreamResumeToken() {
+  streamResume.token = null;
+  streamResume.url = null;
+}
+
+function canResumeStream() {
+  if (!streamResume.token || !streamResume.url || !streamResume.authKey) return false;
+  const since = streamResume.disconnectedAt;
+  return !since || Date.now() - since < RESUME_WINDOW_MS;
+}
+
+function clearResumeAttemptTimer() {
+  if (streamResume.attemptTimer) {
+    clearTimeout(streamResume.attemptTimer);
+    streamResume.attemptTimer = null;
+  }
+}
+
+/**
+ * 定期 ping。pong 有兩個用途：確認連線還活著（太久沒回就主動接回），
+ * 以及確認伺服器已收到 ping 之前送出的所有訊息（那些就不必再留著補送）。
+ * ping 是 JSON 文字訊息，瀏覽器的 WebSocket 也能送。
+ */
+function startPing(ws, isCurrent) {
+  stopPing();
+  const sessionId = session;
+  streamResume.pingTimer = setInterval(() => {
+    if (!isCurrent()) return;
+    const oldest = streamResume.pings[0];
+    if (oldest && Date.now() - oldest.at > PONG_TIMEOUT_MS) {
+      log.warn("Soniox の pong が届かないため、接続し直します");
+      dropConnection(sessionId);
+      return;
+    }
+    if (ws.readyState !== WebSocket.OPEN) return;
+    const id = ++streamResume.pingId;
+    streamResume.pings.push({ id, requestNo: streamResume.requestNo, at: Date.now() });
+    ws.send(JSON.stringify({ type: "ping", id }));
+  }, PING_INTERVAL_MS);
+}
+
+function stopPing() {
+  if (streamResume.pingTimer) {
+    clearInterval(streamResume.pingTimer);
+    streamResume.pingTimer = null;
+  }
+  streamResume.pings = [];
+}
+
+function handlePong(id) {
+  if (typeof id !== "number") return;
+  const pings = streamResume.pings;
+  let confirmed = -1;
+  while (pings.length && pings[0].id <= id) confirmed = pings.shift().requestNo;
+  if (confirmed >= 0) dropConfirmedRequests(confirmed);
 }
 
 /** 這條連線目前送到時間軸的哪裡（ms）。 */
@@ -607,8 +730,16 @@ function clearReconnectTimer() {
   }
 }
 
-function closeSocketSilently() {
+/**
+ * 拔掉目前的連線，不觸發 onclose。
+ * endStream：true（停止時）先送空字串告訴 Soniox 串流結束，再以 1000 關閉，
+ *   stream 立刻結束，不會在等待接回的那段時間繼續計費。
+ *   false（要接回時）以 4000 關閉：1000 會把 stream 結束掉，就接不回去了。
+ */
+function closeSocketSilently({ endStream = true } = {}) {
+  const wasConfigured = isConfigured;
   isConfigured = false;
+  stopPing();
   if (!socket) return;
   const ws = socket;
   socket = null;
@@ -616,7 +747,10 @@ function closeSocketSilently() {
   ws.onmessage = null;
   ws.onclose = null;
   ws.onerror = null;
-  try { ws.close(); } catch { /* 已經關了 */ }
+  try {
+    if (endStream && wasConfigured && ws.readyState === WebSocket.OPEN) ws.send("");
+    ws.close(endStream ? 1000 : 4000);
+  } catch { /* 已經關了 */ }
 }
 
 function stopWatchdog() {
@@ -638,6 +772,7 @@ function startWatchdog(sessionId) {
 function cleanupAudioResources() {
   stopWatchdog();
   closeSocketSilently();
+  resetStreamResume(null);
   pendingAudioChunks = [];
 
   for (const node of [mediaStreamSource, highpassNode, audioWorkletNode, sinkGainNode]) {
@@ -833,6 +968,8 @@ function buildConfig(sampleRate) {
     endpoint_latency_adjustment_level: endpoint.latencyLevel,
     endpoint_sensitivity: endpoint.sensitivity,
     max_endpoint_delay_ms: endpoint.maxDelayMs,
+    // 斷線時可以接回同一條 stream（見 connectSocket）。
+    enable_reconnect: true,
     // 每個 token 多帶一個 speaker 欄位，文字本身不變。目前只用在斷句診斷（見 buildSegmentDiag）。
     enable_speaker_diarization: true
   };
@@ -852,12 +989,21 @@ function buildConfig(sampleRate) {
 }
 
 /**
- * 接上 Soniox。開始時與每次重連都走這裡；音訊路徑不動。
- * authInfo 省略時重新取臨時 token（臨時 token 有期限，重連時不能沿用開始時那一份）。
+ * 接上 Soniox。開始時與每次斷線後都走這裡；音訊路徑不動。
+ *
+ * 斷線後先試著接回原本的 stream（canResumeStream）：同一條 stream、同一份字幕，
+ * 不必重送設定，臨時 token 過期或用過了也接得回去。接不回去（超過等待時間、被拒）
+ * 才開一條新的 stream，這時 authInfo 省略就重新取臨時 token。
  */
 async function connectSocket(sessionId, authInfo = null) {
   if (sessionId !== session) return;
-  closeSocketSilently();
+  closeSocketSilently({ endStream: false });
+
+  if (canResumeStream()) {
+    resumeStream(sessionId);
+    return;
+  }
+  if (streamResume.token) abandonStream("接回等待時間已過");
 
   const auth = authInfo ?? await fetchSonioxTemporaryToken();
   if (sessionId !== session) return;
@@ -874,9 +1020,10 @@ async function connectSocket(sessionId, authInfo = null) {
   ws.onopen = () => {
     if (!isCurrent()) return;
     try {
+      resetStreamResume(auth.value);
       ws.send(JSON.stringify(buildConfig(audioContext?.sampleRate || 16000)));
       isConfigured = true;
-      // 新連線的時間軸從 0 開始，音量紀錄也跟著重來（要在補送之前）。
+      // 新 stream 的時間軸從 0 開始，音量紀錄也跟著重來（要在補送之前）。
       resetLevelTimeline(audioContext?.sampleRate || 16000);
       notifyStatusChange("Soniox に接続しました。");
 
@@ -886,27 +1033,86 @@ async function connectSocket(sessionId, authInfo = null) {
         for (const chunk of pendingAudioChunks) sendAudioChunk(ws, chunk);
         pendingAudioChunks = [];
       }
+      startPing(ws, isCurrent);
     } catch (err) {
       log.error("送出設定失敗", err);
       notifyStatusChange("Soniox の設定送信に失敗しました。");
     }
   };
 
+  attachSocketHandlers(ws, sessionId, isCurrent);
+}
+
+/**
+ * 接回斷線前的 stream。新連線的第一則訊息必須是 reconnect，連 ping 都不能先送。
+ * 伺服器回 reconnected 之後（見 handleResumed）才補送音訊。
+ */
+function resumeStream(sessionId) {
+  const ws = new WebSocket(streamResume.url, ["soniox-api-key", streamResume.authKey]);
+  socket = ws;
+  const isCurrent = () => sessionId === session && socket === ws;
+
+  ws.onopen = () => {
+    if (!isCurrent()) return;
+    ws.send(JSON.stringify({
+      type: "reconnect",
+      reconnect_token: streamResume.token,
+      last_seq: streamResume.lastSeq,
+    }));
+  };
+
+  // 這一次嘗試只給一段時間。沒等到 reconnected 就丟掉這條連線，用同一個 token 再試；
+  // 沒到達伺服器的嘗試不會用掉 token。
+  streamResume.attemptTimer = setTimeout(() => {
+    streamResume.attemptTimer = null;
+    if (!isCurrent() || isConfigured) return;
+    log.warn("接回 stream 逾時，再試一次");
+    dropConnection(sessionId);
+  }, RESUME_ATTEMPT_TIMEOUT_MS);
+
+  attachSocketHandlers(ws, sessionId, isCurrent);
+}
+
+/** 伺服器同意接回：換上新的 token，補送它沒收到的音訊和斷線期間存下的音訊。 */
+function handleResumed(ws, received, isCurrent) {
+  clearResumeAttemptTimer();
+  if (typeof received.reconnect_token === "string") streamResume.token = received.reconnect_token;
+
+  const lastRequest = Number(received.last_request) || 0;
+  dropConfirmedRequests(lastRequest);
+  // 補送的訊息在伺服器那邊會接著 last_request 編號。留著的訊息曾因 SENT_BUFFER_LIMIT
+  // 被丟掉一段時兩邊會對不上，所以照伺服器的算法重新編號，下次接回才補得對。
+  const resend = streamResume.sent.length;
+  streamResume.sent.forEach((entry, i) => {
+    entry.n = lastRequest + 1 + i;
+    ws.send(entry.data);
+  });
+  streamResume.requestNo = lastRequest + resend;
+
+  isConfigured = true;
+  const waitedMs = streamResume.disconnectedAt ? Date.now() - streamResume.disconnectedAt : 0;
+  streamResume.disconnectedAt = 0;
+  retryCount = 0;
+
+  const pending = pendingAudioChunks.length;
+  for (const chunk of pendingAudioChunks) sendAudioChunk(ws, chunk);
+  pendingAudioChunks = [];
+
+  log.info("Soniox stream を接続し直しました", { 中断ms: waitedMs, 再送: resend, 補送: pending, last_seq: streamResume.lastSeq });
+  notifyStatusChange("Soniox に接続しました。");
+  startPing(ws, isCurrent);
+}
+
+/** onmessage / onclose / onerror 是新開的 stream 與接回的連線共用的。 */
+function attachSocketHandlers(ws, sessionId, isCurrent) {
   ws.onmessage = (message) => {
     if (!isCurrent()) return;
-    handleSonioxMessage(message, globalOnTranscriptUpdate);
+    handleSocketMessage(ws, message, isCurrent);
   };
 
   ws.onclose = () => {
     if (!isCurrent()) return;
-    socket = null;
-    isConfigured = false;
-    log.warn("Soniox 意外斷線，準備重連...");
-
-    // 斷線前還沒送出的部分，這條連線不會再有後續了，當成一句送出（暫定部分一起）。
-    // 不送的話，新連線的第一則訊息會把暫定部分蓋掉，那半句就消失了。
-    flushSentenceBuffer(globalOnTranscriptUpdate, "🔌 斷線前殘留", 'reconnect');
-    scheduleReconnect(sessionId);
+    handleConnectionLost(sessionId);
   };
 
   ws.onerror = (e) => {
@@ -914,6 +1120,84 @@ async function connectSocket(sessionId, authInfo = null) {
     log.error("Socket 錯誤", e);
     notifyStatusChange("Soniox の接続エラーです。バックエンドまたはネットワークを確認してください。");
   };
+}
+
+/**
+ * 連線層的訊息（reconnect、reconnected、pong、seq）在這裡處理，辨識結果再交給 handleSonioxMessage。
+ */
+function handleSocketMessage(ws, message, isCurrent) {
+  if (typeof message.data !== "string") return;
+  let received;
+  try {
+    received = JSON.parse(message.data);
+  } catch (e) {
+    log.error("解析訊息失敗", e);
+    return;
+  }
+
+  switch (received.type) {
+    case "reconnect":
+      // 新 stream 的第一則訊息。有它才接得回去。
+      streamResume.token = received.reconnect_token || null;
+      streamResume.url = received.reconnect_url || null;
+      return;
+    case "reconnected":
+      handleResumed(ws, received, isCurrent);
+      return;
+    case "pong":
+      handlePong(received.id);
+      return;
+  }
+
+  if (received.error_code || received.error_message) {
+    // 錯誤之後這條 stream 不會再有結果（接回被拒也一樣）。斷線時改開新的 stream。
+    clearStreamResumeToken();
+  }
+
+  if (typeof received.seq === "number") {
+    // 接回後伺服器會重送 last_seq 之後的回應。保險起見，已經處理過的就跳過。
+    if (received.seq <= streamResume.lastSeq) return;
+    streamResume.lastSeq = received.seq;
+  }
+
+  handleSonioxMessage(received, globalOnTranscriptUpdate);
+}
+
+/**
+ * 連線斷了（關閉、或 pong 遲遲不來）。接得回去就先不動字幕；
+ * 接不回去時，斷線前還沒送出的部分當成一句送出（見 abandonStream）。
+ */
+function handleConnectionLost(sessionId) {
+  socket = null;
+  isConfigured = false;
+  stopPing();
+  clearResumeAttemptTimer();
+  if (!streamResume.disconnectedAt) streamResume.disconnectedAt = Date.now();
+
+  if (canResumeStream()) {
+    log.warn("Soniox 斷線，準備接回原本的 stream...");
+  } else {
+    log.warn("Soniox 意外斷線，準備重連...");
+    abandonStream("無法接回");
+  }
+  scheduleReconnect(sessionId);
+}
+
+/** 主動丟掉目前的連線（pong 逾時、接回逾時）。關閉碼不用 1000，那會把 stream 結束掉。 */
+function dropConnection(sessionId) {
+  closeSocketSilently({ endStream: false });
+  handleConnectionLost(sessionId);
+}
+
+/**
+ * 放棄斷線前的 stream，下一次連線會開新的。
+ * 還沒送出的部分這條 stream 不會再有後續了，當成一句送出（暫定部分一起）。
+ * 不送的話，新 stream 的第一則訊息會把暫定部分蓋掉，那半句就消失了。
+ */
+function abandonStream(reason) {
+  if (streamResume.token) log.info("放棄接回 stream:", reason);
+  clearStreamResumeToken();
+  flushSentenceBuffer(globalOnTranscriptUpdate, "🔌 斷線前殘留", 'reconnect');
 }
 
 function scheduleReconnect(sessionId) {
@@ -934,10 +1218,9 @@ function scheduleReconnect(sessionId) {
   }, RETRY_DELAY_MS);
 }
 
-function handleSonioxMessage(message, onTranscriptUpdate) {
+/** 辨識結果（已解析的 JSON）。連線層的訊息已在 handleSocketMessage 過濾掉。 */
+function handleSonioxMessage(received, onTranscriptUpdate) {
   try {
-    const received = JSON.parse(message.data);
-
     // 偵測錯誤回應
     if (received.error_code || received.error_message) {
       log.error("Soniox 錯誤", received);
@@ -1032,7 +1315,7 @@ function handleSonioxMessage(message, onTranscriptUpdate) {
     // 一般的 interim 顯示
     emitInterim(onTranscriptUpdate);
   } catch (e) {
-    log.error("解析訊息失敗", e);
+    log.error("處理辨識結果失敗", e);
   }
 }
 
