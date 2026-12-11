@@ -463,14 +463,13 @@ body.obs-settings-page {
   padding: 0;
   border: none;
   border-radius: 50%;
-  background-color: rgba(255, 255, 255, 0.65);
+  background-color: var(--theme-gear-bg);
   color: var(--ui-label-color);
   cursor: pointer;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
   transition: background-color 0.2s, transform 0.2s;
 }
 @media (hover: hover) and (pointer: fine) {
-  .settings-gear-btn:hover { background-color: rgba(255, 255, 255, 0.95); transform: rotate(45deg); }
+  .settings-gear-btn:hover { background-color: var(--theme-gear-hover); transform: rotate(45deg); }
 }
 .settings-gear-btn svg { pointer-events: none; }
 

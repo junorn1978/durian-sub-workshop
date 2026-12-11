@@ -26,7 +26,6 @@
   gap: 5px;
   background-color: var(--theme-panel);
   padding: 3px 8px;
-  border-radius: 6px;
   border: 1px solid var(--theme-button);
   height: 30px;
 }
@@ -39,7 +38,7 @@
   height: 22px;
   font-size: 12px;
   border-radius: 4px;
-  border: 1px solid #ccc;
+  border: 1px solid var(--theme-field-line);
   background-color: #fff;
   cursor: pointer;
   font-family: "Kosugi Maru", "Huninn", Arial, sans-serif;
@@ -60,8 +59,8 @@
   display: block; 
   width: 100%;
   height: 100%;
-  border-radius: 5px;
-  border: 1px solid #aaa;
+  border-radius: 4px;
+  border: 1px solid var(--theme-field-line-strong);
   padding-left: 32px; /* 留出問號按鈕空間 */
   padding-right: 30px; /* 留出眼睛按鈕空間 */
   font-family: "Kosugi Maru", "Huninn", Arial, sans-serif;
@@ -140,7 +139,7 @@
   height: 30px;
   margin-left: auto;
   margin-right: 5px;
-  border-radius: 5px;
+  border-radius: 3px;
   background-color: var(--theme-menu);
 }
 
@@ -157,7 +156,7 @@
   width: 100px;
   min-width: 100px;
   height: 28px;
-  border-radius: 25px;
+  border-radius: 4px;
   border: 2px solid var(--theme-border);
   background-color: var(--theme-button);
   color: #2B2B2B;
@@ -179,10 +178,28 @@
 .menu3-button:active:not(:disabled),
 .options-button:active:not(:disabled) { transform: scale(0.97); }
 .menu-button.active, .menu3-button.active, .options-button.active {
-  border: 2px solid var(--ui-label-color);
+  border: 2px solid var(--theme-tab-active-line);
   background-color: var(--theme-accent);
+  color: var(--theme-tab-active-ink);
   font-weight: bold;
 }
+
+/* 膠囊にするのは頁籤の帯の中の頁籤だけ（ほかのボタンは小さな角丸）。帯（30px）の上下に 4px ずつ余白を残す。 */
+.menu-panel .menu-button {
+  height: 22px;
+  border-radius: 999px;
+}
+.menu-panel .menu-button:not(.active) {
+  background-color: var(--theme-tab-bg);
+  color: var(--theme-tab-ink);
+  border-color: var(--theme-tab-line);
+}
+@media (hover: hover) and (pointer: fine) {
+  .menu-panel .menu-button:not(.active):hover { background-color: var(--theme-tab-hover); }
+}
+
+/* 「テーマを選ぶ」は白いカードの中なので、太い枠だと重く見える */
+#subtitle-preset-btn { border-width: 1px; }
 
 /* 「OBS連携」ボタン：OBS に接続している間だけ文字の左に緑の点を付ける。 */
 .menu-button.obs-connected { gap: 5px; }
@@ -262,7 +279,7 @@
   gap: 10px;
   padding: 5px;
   background-color: var(--theme-view);
-  border-radius: 10px;
+  border-radius: 5px;
   overflow-y: hidden;
   overflow-x: hidden;
 }
@@ -279,7 +296,7 @@
   flex-direction: row;
   align-items: center;
   background-color: #FFF;
-  border-radius: 8px;
+  border-radius: 4px;
   padding: 5px 20px 5px 10px; /* 右は行の右端に寄せたスライダーとの間 */
   gap: 10px;
   /* 4行で左の欄の高さを等分し、最後の行の下端を右の欄の下端にそろえる（以前は 43px 固定で下に 9px 余っていた）。 */
@@ -288,7 +305,7 @@
   box-shadow: 0 1px 3px rgba(0,0,0,0.1);
 }
 /* 枠 1px のぶん左右の余白を 1px 減らし、中身の位置をほかの行とそろえる。 */
-.source-row { background-color: #FFF9E6; border: 1px solid #FFD700; padding-left: 9px; padding-right: 19px; }
+.source-row { background-color: var(--theme-highlight-bg); border: 1px solid var(--theme-highlight-line); padding-left: 9px; padding-right: 19px; }
 
 .row-label {
   width: 60px;
@@ -304,8 +321,8 @@
   flex: 0 0 170px;
   width: 170px;
   height: 30px;
-  border: 1px solid #ccc;
-  border-radius: 5px;
+  border: 1px solid var(--theme-field-line);
+  border-radius: 4px;
   font-family: "Kosugi Maru", "Huninn", Arial, Helvetica, sans-serif;
 }
 
@@ -337,7 +354,7 @@
   flex: 0 0 30px;
   padding: 0;
   border: none;
-  border-radius: 6px;
+  border-radius: 4px;
   background: transparent;
   cursor: pointer;
 }
@@ -346,9 +363,9 @@
   display: block;
   width: 100%;
   height: 100%;
-  border-radius: 5px;
+  border-radius: 4px;
   background: var(--selected-color);
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+  box-shadow: inset 0 0 0 1px var(--theme-swatch-line);
 }
 @media (hover: hover) and (pointer: fine) {
   .color-picker-trigger:hover::before { box-shadow: inset 0 0 0 1px var(--theme-border); }
@@ -369,8 +386,8 @@
   padding: 12px;
   border: 1px solid var(--theme-button);
   border-radius: 10px;
-  background: #FFFDF8;
-  box-shadow: 0 8px 24px rgba(70, 40, 20, 0.22);
+  background: var(--theme-popover-bg);
+  box-shadow: 0 8px 24px var(--theme-popover-shadow);
   color: #2B2B2B;
   opacity: 1;
   transform: scale(1);
@@ -523,6 +540,10 @@
   row-gap: 6px;
   align-items: center;
 }
+/* 「サイズ」と「縁取り」のスライダーがくっついて見えないよう、2 つ目から少し離す */
+.slider-group ~ .slider-group { margin-left: 6px; }
+/* スライダーとラジオをブラウザの既定の青ではなく配色の色にする */
+input[type="range"], input[type="radio"] { accent-color: var(--theme-control-accent); }
 .slider-group .tiny-label { grid-column: 1; grid-row: 1; justify-self: start; margin-bottom: 0; }
 .slider-group .slider-value { grid-column: 2; grid-row: 1; }
 .slider-group input[type="range"] { grid-column: 1 / -1; grid-row: 2; }
@@ -554,7 +575,7 @@
   display: flex;
   flex-direction: column;
   background-color: var(--theme-soft);
-  border-radius: 8px;
+  border-radius: 4px;
   padding: 8px;
   border: 1px solid var(--theme-button);
   height: 100%;
@@ -589,13 +610,13 @@
 .card-row   { display: flex; align-items: center; justify-content: space-between; }
 .card-label { font-size: 13px; color: #2B2B2B; font-weight: bold; }
 
-.alignment-group       { display: flex; gap: 10px; background-color: #FFF9E6; padding: 5px 10px; border-radius: 20px; border: 1px solid #FFE4B5; }
+.alignment-group       { display: flex; gap: 10px; background-color: var(--theme-segment-bg); padding: 5px 10px; border-radius: 4px; border: 1px solid var(--theme-segment-line); }
 .alignment-group label { font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 3px; }
 
 .card-select {
   padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid #ccc;
+  border-radius: 4px;
+  border: 1px solid var(--theme-field-line);
   font-size: 13px;
   background-color: #FAFAFA;
   color: #2B2B2B;
@@ -687,9 +708,9 @@
 }
 
 .help-text-box {
-  background-color: #F0F8FF; border-radius: 6px; padding: 12px;
-  font-size: 12px; color: #4682B4; line-height: 1.6;
-  flex: 1; width: 100%; box-sizing: border-box; border: 1px solid #D6EAF8;
+  background-color: var(--theme-help-bg); border-radius: 6px; padding: 12px;
+  font-size: 12px; color: var(--theme-help-ink); line-height: 1.6;
+  flex: 1; width: 100%; box-sizing: border-box; border: 1px solid var(--theme-help-line);
 }
 .help-text-box p     { margin: 0 0 8px 0; }
 .help-text-box ul    { margin: 0; padding-left: 18px; }
@@ -846,6 +867,14 @@
   border-radius: 8px;
   padding: 6px 14px 8px;
   box-shadow: 0 2px 4px color-mix(in srgb, var(--theme-border) 10%, transparent);
+}
+/* 操作パネル右の欄の白いカード：外の区画（5px）より角を小さくし、下に余りが出ないよう欄の高さいっぱいに 3 行を均等に並べる */
+.info-right-col > .settings-section {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  border-radius: 4px;
 }
 
 .settings-section-title {

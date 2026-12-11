@@ -31,40 +31,115 @@
   /* 操作パネルのラベル色（地の紫より一段濃くしてコントラストを確保） */
   --ui-label-color: #4A2A6A;
 
-  /* 操作パネルの配色（紫と黒）。色を変えるときはこの組だけ差し替える（ch2 は下の [data-ch="2"]）。
+  /* 操作パネルの配色（クロミ風の紫・黒・ピンク）。色を変えるときはこの組だけ差し替える（ch2 は下の [data-ch="2"]）。
+     黒は面ではなく枠・頁籤の帯・開始ボタン・状態列のボタンに使い、ピンクは選択中の印に使う。
      字幕そのものの色は設定で決まるので、ここには含めない。 */
   --theme-panel: #EEE6F8;        /* 操作パネル・状態列の地、通常ボタン */
   --theme-panel-hover: #E0D2F2;
   --theme-ink: #2E1F40;          /* 状態列の文字、パネル下端の破線 */
-  --theme-recorder: #C6B0E6;     /* ロゴと開始・停止の区画 */
-  --theme-border: #2B2233;       /* ボタンの枠、フォーカスリング、スクロールバー */
-  --theme-button: #D6C6EE;       /* 頁籤ボタン、パネルの枠線 */
-  --theme-button-hover: #F5BDDA;
-  --theme-accent: #F38FC1;       /* 選択中の頁籤・チェック */
+  --theme-recorder: #C6B0E6;     /* ロゴと開始・停止の区画（白いロゴが沈まない中くらいの紫） */
+  --theme-border: #1E1728;       /* ボタンの枠、フォーカスリング、スクロールバー */
+  --theme-button: #D6C6EE;       /* 頁籤ボタン、パネルの枠線、入力欄の枠 */
+  --theme-button-hover: #FAD0E6;
+  --theme-accent: #F472B6;       /* 選択中の頁籤・チェック・スライダー・ラジオ */
   --theme-view: #CDB9EA;         /* 設定画面の地、モーダルの見出し、カードの破線 */
   --theme-soft: #F3EDFB;         /* 右側の情報欄、モーダルの本文 */
   --theme-divider: #EEE6F8;
-  --theme-menu: #3B2F4A;         /* 頁籤ボタンの並ぶ帯 */
+  --theme-menu: #241C2F;         /* 頁籤ボタンの並ぶ帯 */
   --theme-on-label: #FFF5FB;     /* --ui-label-color の上の文字 */
+
+  /* 部品ごとの色。ch2 は下で同じ名前に自分の色を入れている。 */
+  --theme-frame: #1E1728;                      /* カードの枠 */
+  --theme-recorder-frame: #1E1728;             /* ロゴの区画の枠 */
+  --theme-control-accent: var(--theme-accent); /* スライダー・ラジオ（accent-color） */
+  --theme-start-bg: #1E1728;                   /* 開始ボタン */
+  --theme-start-ink: #FFF7FC;
+  --theme-start-hover: #3A2E4A;
+  --theme-stop-off-bg: rgba(255, 255, 255, 0.35); /* 押せない停止ボタン：形が消えないよう薄い地と枠 */
+  --theme-stop-off-line: rgba(30, 23, 40, 0.35);
+  --theme-stop-off-opacity: 0.6;
+  --theme-tab-bg: transparent;                 /* 頁籤の帯の、選んでいない頁籤 */
+  --theme-tab-ink: #E8DDF5;
+  --theme-tab-line: #5A4A70;
+  --theme-tab-hover: #3A2E4A;
+  --theme-tab-active-line: var(--theme-accent);
+  --theme-tab-active-ink: #1E1728;
+  --theme-highlight-bg: #FDF0F7;               /* 音声認識の行 */
+  --theme-highlight-line: var(--theme-accent);
+  --theme-segment-bg: var(--theme-panel);      /* 字幕表示位置のラジオの組 */
+  --theme-segment-line: var(--theme-button);
+  --theme-field-line: var(--theme-button);     /* 選択欄・入力欄の枠 */
+  --theme-field-line-strong: var(--theme-button);
+  --theme-swatch-line: color-mix(in srgb, var(--theme-border) 28%, transparent); /* 色見本の内枠 */
+  --theme-status-bg: #241C2F;                  /* 状態列のボタン */
+  --theme-status-ink: #FFF7FC;
+  --theme-status-hover: #3A2E4A;
+  --theme-version-bg: color-mix(in srgb, var(--theme-ink) 10%, transparent); /* 押せないので淡く */
+  --theme-version-ink: var(--theme-ink);
+  --theme-gear-bg: transparent;
+  --theme-gear-hover: rgba(255, 255, 255, 0.6);
+  --theme-popover-bg: #FFFFFF;
+  --theme-popover-shadow: rgba(30, 23, 40, 0.22);
+  --theme-help-bg: var(--theme-soft);
+  --theme-help-ink: var(--ui-label-color);
+  --theme-help-line: var(--theme-button);
 }
 
-/* ch2（index.html?ch=2、「＋2つ目の窓」や ch2 の bat で開く窓）はクリームとピンクの配色。
-   コラボ相手の声などを別に字幕にする窓で、配信中に1つ目とひと目で見分けるため。 */
+/* ch2（index.html?ch=2、「＋2つ目の窓」や ch2 の bat で開く窓）は水色とコーラルの配色（ソーダ）。
+   コラボ相手の声などを別に字幕にする窓で、配信中に1つ目とひと目で見分けるため。
+   明るさの段（淡い地・中くらいのロゴの区画・濃い色の枠とボタン・差し色1つ）は ch1 とそろえ、色相だけを変える
+   （2つの窓を並べても目が疲れにくい）。紫から最も遠い水色と、ピンクと紛れないコーラルを使う。
+   緑寄りの水色にしないのは、窓の地の緑（#00FF00）と並ぶと濁って見えるため。 */
 :root[data-ch="2"] {
-  --ui-label-color: #74390D;     /* #8B4513 を一段濃くしてコントラストを確保 */
-  --theme-panel: #FFF2DE;
-  --theme-panel-hover: #FFE3C1;
-  --theme-ink: #6D1313;
-  --theme-recorder: #F8B8C4;
-  --theme-border: #8B4513;
-  --theme-button: #D8BFD1;
-  --theme-button-hover: #E2AFD2;
-  --theme-accent: #D28BC4;
-  --theme-view: #F1C6D2;
-  --theme-soft: #F8E6F0;
-  --theme-divider: #FBE9EE;
-  --theme-menu: #C7EFFF;
-  --theme-on-label: #FFF7EC;
+  --ui-label-color: #165263;
+  --theme-panel: #E2F4F7;
+  --theme-panel-hover: #CCEAF0;
+  --theme-ink: #163642;
+  --theme-recorder: #7FC4D4;     /* 白いロゴが沈まない中くらいの水色 */
+  --theme-border: #122933;
+  --theme-button: #B8E0E8;
+  --theme-button-hover: #FFD8CC;
+  --theme-accent: #FA8A66;       /* コーラル */
+  --theme-view: #B0DDE6;
+  --theme-soft: #EFF9FB;
+  --theme-divider: #E2F4F7;
+  --theme-menu: #183440;
+  --theme-on-label: #F2FCFE;
+
+  --theme-frame: #122933;
+  --theme-recorder-frame: #122933;
+  --theme-control-accent: var(--theme-accent);
+  --theme-start-bg: #122933;
+  --theme-start-ink: #F2FCFE;
+  --theme-start-hover: #284F5E;
+  --theme-stop-off-bg: rgba(255, 255, 255, 0.35);
+  --theme-stop-off-line: rgba(18, 41, 51, 0.35);
+  --theme-stop-off-opacity: 0.6;
+  --theme-tab-bg: transparent;
+  --theme-tab-ink: #DFF3F7;
+  --theme-tab-line: #437082;
+  --theme-tab-hover: #284F5E;
+  --theme-tab-active-line: var(--theme-accent);
+  --theme-tab-active-ink: #122933;
+  --theme-highlight-bg: #FFF3EE;
+  --theme-highlight-line: var(--theme-accent);
+  --theme-segment-bg: var(--theme-panel);
+  --theme-segment-line: var(--theme-button);
+  --theme-field-line: var(--theme-button);
+  --theme-field-line-strong: var(--theme-button);
+  --theme-swatch-line: color-mix(in srgb, var(--theme-border) 28%, transparent);
+  --theme-status-bg: #183440;
+  --theme-status-ink: #F2FCFE;
+  --theme-status-hover: #284F5E;
+  --theme-version-bg: color-mix(in srgb, var(--theme-ink) 10%, transparent);
+  --theme-version-ink: var(--theme-ink);
+  --theme-gear-bg: transparent;
+  --theme-gear-hover: rgba(255, 255, 255, 0.6);
+  --theme-popover-bg: #FFFFFF;
+  --theme-popover-shadow: rgba(18, 41, 51, 0.22);
+  --theme-help-bg: var(--theme-soft);
+  --theme-help-ink: var(--ui-label-color);
+  --theme-help-line: var(--theme-button);
 }
 
 *, *::before, *::after {
