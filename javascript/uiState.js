@@ -15,22 +15,6 @@ export function updateStatusDisplay(text, details = null) {
   }
 }
 
-/**
- * 把起動時的案內訊息在一段時間後清掉。
- * 只有在訊息仍然是當初那一則時才清除：這段期間內若有實際的狀態訊息覆蓋上來，
- * 就不能連它一起吃掉。
- * @param {number} [delayMs]
- */
-export function scheduleInitialStatusClear(delayMs = 7000) {
-  const statusDisplay = document.getElementById('status-display');
-  if (!statusDisplay) return;
-
-  const initialText = statusDisplay.textContent;
-  setTimeout(() => {
-    if (statusDisplay.textContent === initialText) statusDisplay.textContent = '';
-  }, delayMs);
-}
-
 // 標誌（暫停按鈕）的說明。錄音中與暫停期間按下時的作用不同。
 const PAUSE_BUTTON_HINTS = {
   recording: { label: '一時停止', title: 'クリックで一時停止（設定した時間が過ぎると自動で再開します）' },

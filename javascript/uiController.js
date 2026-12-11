@@ -6,7 +6,7 @@
  * 對話框搬到 modals.js。這裡不再放「某個設定要存到哪個 key」這類知識。
  */
 
-import { updateStatusDisplay, scheduleInitialStatusClear } from './uiState.js';
+import { updateStatusDisplay } from './uiState.js';
 import { setupLanguagePackButton } from './languagePackManager.js';
 import { loadLanguageConfig } from './config.js';
 import { createLogger, setLogLevel } from './logger.js';
@@ -370,8 +370,6 @@ const bootstrapLogLevel = () => {
 document.addEventListener('DOMContentLoaded', async () => {
   bootstrapLogLevel();
   log.info('應用程式初始化開始...');
-
-  scheduleInitialStatusClear();
 
   await loadLanguageConfig();
 
