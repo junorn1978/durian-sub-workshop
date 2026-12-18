@@ -62,9 +62,10 @@ async function postWithRetryOn429(url, headers, payload) {
  * @param {number} sequenceId - 請求序號
  * @param {string|null} previousText - 上文脈絡 (Context)
  * @param {Object|null} diag - 斷句時序診斷。後端只拿它寫紀錄，不會進入提示詞。
+ * @param {Object|null} contextInfo - 最近幾句的前文 {contextLines, speaker}。後端 1.0.44 起才看得懂，舊後端會忽略。
  * @returns {Promise<Object|null>} 翻譯結果物件
  */
-async function sendTranslation(text, targetLangs, sourceLang, serviceUrl, sequenceId, previousText = null, diag = null) {
+async function sendTranslation(text, targetLangs, sourceLang, serviceUrl, sequenceId, previousText = null, diag = null, contextInfo = null) {
   if (!text || text.trim() === '' || text.trim() === 'っ' || text.trim() === 'っ。') {
     log.debug('無效文字，跳過翻譯:', text);
     return null;
@@ -112,6 +113,9 @@ async function sendTranslation(text, targetLangs, sourceLang, serviceUrl, sequen
     sourceLang,
     sequenceId,
     previousText: previousText || null,
+    ...(contextInfo?.contextLines?.length
+      ? { contextLines: contextInfo.contextLines, speaker: contextInfo.speaker ?? null }
+      : {}),
     ...(diag ? { diag } : {})
   };
 
@@ -138,16 +142,17 @@ async function sendTranslation(text, targetLangs, sourceLang, serviceUrl, sequen
  * @param {number} sequenceId  - 序號
  * @param {string|null} previousText - 上文
  * @param {Object|null} diag - 斷句時序診斷
+ * @param {Object|null} contextInfo - 最近幾句的前文
  * @returns {Promise<Object>}
  */
-async function processTranslationUrl(text, targetLangs, sourceLang, serviceUrl, serviceType, sequenceId, previousText = null, diag = null) {
+async function processTranslationUrl(text, targetLangs, sourceLang, serviceUrl, serviceType, sequenceId, previousText = null, diag = null, contextInfo = null) {
   if (!serviceUrl) {
     log.error('URL 為空');
     throw new Error('有効な翻訳サービスの URL を入力してください。');
   }
 
   if (serviceType === 'link') {
-    return await sendTranslation(text, targetLangs, sourceLang, serviceUrl, sequenceId, previousText, diag);
+    return await sendTranslation(text, targetLangs, sourceLang, serviceUrl, sequenceId, previousText, diag, contextInfo);
   } else {
     log.error('無效的服務類型:', serviceType);
     throw new Error('無效的服務類型');
