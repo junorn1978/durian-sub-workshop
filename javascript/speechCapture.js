@@ -416,6 +416,11 @@ async function handleCloudTranscript(text, isFinal, shouldTranslate, currentLang
   const textToTranslate = (
     isRayModeActive() ? processRayModeTranscript(rawTranslateSource, currentLang) : rawTranslateSource
   ).trim();
+  // 前文也是原文的一部分，跟本文一樣要先遮蔽再送到後端。
+  const rawContext = parts.contextText ?? null;
+  const contextText = rawContext && isRayModeActive()
+    ? (processRayModeTranscript(rawContext, currentLang).trim() || null)
+    : rawContext;
 
   if (!isFinal) { processedText = wrapWithNoteByAlignment(processedText, symbolType); }
   if (processedText.trim() !== '') { updateSourceText(processedText.replace(/[、。？\s]+/g, ' ').trim()); }
@@ -430,12 +435,14 @@ async function handleCloudTranscript(text, isFinal, shouldTranslate, currentLang
 
       // 前文由 Soniox 端決定（軟性斷句時才有）。這裡不自行累積：
       // endpoint 之間的前後段未必是同一個人說的話。
-      sendTranslationRequest(textToTranslate, parts.contextText ?? null, currentLang, parts.diag ?? null);
+      sendTranslationRequest(textToTranslate, contextText, currentLang, parts.diag ?? null);
       // 顯示文字在上面已經更新過了。這裡再以 textToTranslate 覆蓋的話，
       // 軟性斷句時畫面會只剩下切出來的那一段。
       armIdleClear();
       return;
     }
+    // 沒有要翻譯的（空的 endpoint 只把字幕定稿、遮蔽後什麼都不剩）：字幕仍要照時清掉。
+    armIdleClear();
   }
 }
 

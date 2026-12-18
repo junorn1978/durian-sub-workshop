@@ -640,7 +640,19 @@ function flushSentenceBuffer(onTranscriptUpdate, reason, cut, { keepNonFinal = f
     ? removeJapaneseSpaces((displayCarryText + finalizedText).trim())
     : buildDisplayText();
 
-  if (merged.length === 0) return false;
+  if (merged.length === 0) {
+    // 軟性斷句剛好切在句尾（Soniox 常把「。」放在最後一個 token），接著來了空的 <end>。
+    // 沒有新的要翻譯，但前半部還留在 displayCarryText：不清掉的話，下一句的字幕會
+    // 接在上一句後面，前文也會帶著上一句送出去。
+    const hadCarry = displayCarryText.trim().length > 0;
+    resetTranscriptBuffers();
+    nonFinalizedText = pending;
+    // 字幕照樣定稿（拿掉 🐹、排自動清除），翻譯不送。
+    if (hadCarry && onTranscriptUpdate) {
+      onTranscriptUpdate(display, true, true, { translateSource: "" });
+    }
+    return false;
+  }
 
   const punctuationOnly = merged === '？' || merged === '。' || merged === '、';
 
@@ -1387,13 +1399,9 @@ export function stopSoniox(options = {}) {
     !!mediaStreamSource ||
     !!audioWorkletNode;
 
-  // 停止前 flush 殘留文字
-  const remainingText = removeJapaneseSpaces((finalizedText + nonFinalizedText).trim());
-  if (remainingText.length > 0 && globalOnTranscriptUpdate) {
-    const diag = buildSegmentDiag('stop', remainingText.length, 0, finalTokens, finalMsgCount);
-    logSegmentDiag("停止前殘留", diag);
-    globalOnTranscriptUpdate(remainingText, true, true, { diag });
-  }
+  // 停止前 flush 殘留文字。跟 endpoint 走同一條路：軟性斷句送出過的前半部要留在字幕上，
+  // 也要當成前文附上，不然停止的那一刻畫面會縮成只剩後半段。
+  flushSentenceBuffer(globalOnTranscriptUpdate, "停止前殘留", 'stop');
 
   isRunning = false;
   retryCount = 0;
