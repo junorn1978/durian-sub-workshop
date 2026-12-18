@@ -6,7 +6,7 @@
 
 import { isRayModeActive, getSpeechEngine, browserInfo, getSourceLanguage, getLang, getAlignment } from './config.js';
 import { sendTranslationRequest, resetTranslationDisplay } from './translationController.js';
-import { startSoniox, stopSoniox, switchSonioxMic } from './sonioxService.js';
+import { startSoniox, stopSoniox, switchSonioxMic, resetSpeakerContext } from './sonioxService.js';
 import { createLogger } from './logger.js';
 import { publishSourceTextToObs, publishTranslationsToObs } from './obsBridge.js';
 import { loadKeywordRules, filterRayModeText, processRayModeTranscript } from './rayModeFilter.js';
@@ -314,6 +314,7 @@ function clearSubtitlesForIdle() {
   clearAllText();
   updateSourceText.reset();
   previousText = '';
+  resetSpeakerContext();
 }
 // #endregion
 

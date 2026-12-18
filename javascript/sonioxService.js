@@ -287,6 +287,7 @@ function resetTranscriptBuffers() {
   nonFinalizedText = "";
   displayCarryText = "";
   finalTokens = [];
+  segSpeakerTokens = [];
   finalMsgCount = 0;
 }
 
@@ -501,6 +502,146 @@ function gapLevels(fromMs, toMs) {
   return [levelDb(fromMs, toMs, 0.5), ...quiet];
 }
 
+/* ---- 跨句前文（依語者）的事前評估 ----
+ *
+ * 想改成仿 hamham即時翻譯 的做法：最近幾句不分語者都當前文，兩個人以上時才加語者標籤。
+ * 但目前前文只在軟性斷句時才帶（見 buildContextText），改了之後帶前文的請求會從 1～2%
+ * 變成大多數，Gemini 會不會把前文翻進去、念留言會不會帶偏，都得先看實際的量。
+ *
+ * 所以這一段只算「如果改了會帶哪幾句」，結果寫進 diag，實際送出的前文完全不變。
+ * 歷史裡只存字數、語者與時間，不存原文：還沒要送，就不必多留一份
+ * （第二階段要送時再存遮蔽後的原文）。
+ *
+ *   SPK_CTX_MAX_AGE_MS：前一句結束到這一句開始超過這麼久就不帶（音訊時間軸）。
+ *   SPK_CTX_MAX_LINES：最多帶幾句。
+ *   SPK_CTX_BUDGET_CHARS：合計字數上限。整句取捨不截斷——截掉句首常常剛好切掉主詞。
+ *     最近的一句本身超過也照樣帶，它和這句關聯最大。
+ *   SPK_CTX_MIN_PURITY：一段裡最多票的語者佔幾成以上，才算知道是誰講的。
+ *     不到的照樣當前文，只是不算進語者人數，也就不會因此加標籤。
+ */
+const SPK_CTX_MAX_AGE_MS = 15000;
+const SPK_CTX_MAX_LINES = 3;
+const SPK_CTX_BUDGET_CHARS = 150;
+const SPK_CTX_HISTORY_KEEP = 10;
+const SPK_CTX_MIN_PURITY = 0.8;
+// 停止與斷線前的殘留不進歷史：後面不會再有接著的句子，暫定的文字也可能不準。
+const SPK_CTX_HISTORY_CUTS = new Set(['endpoint', 'soft', 'maxlen']);
+// 去掉空白與標點後還剩幾個字，才當成一句前文。「うん。」這種會佔掉句數，「。」單獨一段更沒有意義。
+const SPK_CTX_MIN_CHARS = 2;
+const NON_CONTENT_PATTERN = /[\s、。，,.．！？!?…・「」『』（）()〜~ー－-]/g;
+
+// 這一段已確認、有字的 token 的語者。finalTokens 只收有時間戳的，投票要連沒有時間戳的一起算。
+let segSpeakerTokens = [];     // { atChar, len, spk }，len 是去掉空白標點後的字數
+let spkCtxHistory = [];        // { seg, chars, speaker, startMs, endMs, at }，舊到新
+// 段落流水號。整個頁面只往上加不歸零，所以 cxIds 不會跟別條 stream 的段落搞混。
+let segCounter = 0;
+
+function contentLength(text) {
+  return Array.from(String(text || '').replace(NON_CONTENT_PATTERN, '')).length;
+}
+
+/** 開新 stream（語者編號會重排）、開始・停止、換音源、無聲清字幕時清空。 */
+export function resetSpeakerContext() {
+  spkCtxHistory = [];
+}
+
+/** 以字數投票決定這一段是誰講的（同 hamham 的 sonioxEngine）。沒有任何語者標籤時 speaker 為 null。 */
+function voteSegmentSpeaker(spkTokens) {
+  const votes = new Map();
+  let total = 0;
+  let labeled = 0;
+  for (const t of spkTokens) {
+    total += t.len;
+    if (t.spk == null || !t.len) continue;
+    const key = String(t.spk);
+    votes.set(key, (votes.get(key) || 0) + t.len);
+    labeled += t.len;
+  }
+  let speaker = null;
+  let top = 0;
+  for (const [key, count] of votes) {
+    if (count > top) { speaker = key; top = count; }
+  }
+  return {
+    speaker,
+    purity: labeled ? top / labeled : 0,
+    coverage: total ? labeled / total : 0,
+  };
+}
+
+/**
+ * 算出這一段「如果照 hamham 的做法」會帶哪幾句前文，回傳要併進 diag 的欄位；
+ * 符合條件的話把這一段記進歷史。順序是先選再記，自己不會選到自己。
+ *
+ * @param {string} cut
+ * @param {string} text - 送出去的這一段（已去掉日文空白）
+ * @param {Array<{startMs:number,endMs:number}>} timedTokens - 這一段有時間戳的 token
+ * @param {Array<{len:number,spk:any}>} spkTokens - 這一段的語者 token
+ */
+function evaluateSpeakerContext(cut, text, timedTokens, spkTokens) {
+  const seg = ++segCounter;
+  const vote = voteSegmentSpeaker(spkTokens);
+  const confident = vote.speaker != null && vote.purity >= SPK_CTX_MIN_PURITY ? vote.speaker : null;
+  const startMs = timedTokens.length ? timedTokens[0].startMs : null;
+  const endMs = timedTokens.length ? timedTokens[timedTokens.length - 1].endMs : null;
+  const now = performance.now();
+
+  // 從最近的往回挑。drop 是被排除的句數：[過期, 超過字數, 超過句數]。
+  const picked = [];
+  const drop = [0, 0, 0];
+  let used = 0;
+  let budgetClosed = false;
+  let wallClock = false;
+  for (let i = spkCtxHistory.length - 1; i >= 0; i--) {
+    const h = spkCtxHistory[i];
+    let age;
+    if (startMs != null && h.endMs != null) {
+      age = startMs - h.endMs;
+    } else {
+      // 沒有時間戳時退回頁面時鐘。量的是「記下那句」到現在，比音訊時間軸多算了網路來回。
+      age = now - h.at;
+      wallClock = true;
+    }
+    if (age > SPK_CTX_MAX_AGE_MS) { drop[0]++; continue; }
+    if (picked.length >= SPK_CTX_MAX_LINES) { drop[2]++; continue; }
+    if (budgetClosed || (picked.length > 0 && used + h.chars > SPK_CTX_BUDGET_CHARS)) {
+      budgetClosed = true;
+      drop[1]++;
+      continue;
+    }
+    picked.unshift({ h, age });
+    used += h.chars;
+  }
+
+  const speakers = new Set(picked.map(p => p.h.speaker).filter(s => s != null));
+  if (confident != null) speakers.add(confident);
+
+  const keep = SPK_CTX_HISTORY_CUTS.has(cut) && contentLength(text) >= SPK_CTX_MIN_CHARS;
+  if (keep) {
+    spkCtxHistory.push({ seg, chars: text.length, speaker: confident, startMs, endMs, at: now });
+    if (spkCtxHistory.length > SPK_CTX_HISTORY_KEEP) spkCtxHistory.shift();
+  }
+
+  const fields = {
+    seg,
+    cxN: picked.length,
+    cxCh: used,
+    cxSpk: speakers.size,
+    cxLbl: speakers.size >= 2 ? 1 : 0,
+    cxAge: picked.map(p => Math.max(0, Math.round(p.age))),
+    cxIds: picked.map(p => p.h.seg),
+    cxDrop: drop,
+    cxKeep: keep ? 1 : 0,
+  };
+  if (wallClock) fields.cxClk = 'wall';
+  if (vote.speaker != null) {
+    fields.segSpk = vote.speaker;
+    fields.spkPct = Math.round(vote.purity * 100);
+    fields.spkCov = Math.round(vote.coverage * 100);
+  }
+  return fields;
+}
+
 /**
  * 把一段話的時序整理成診斷資料，跟著翻譯請求一起送到後端。
  *
@@ -623,6 +764,12 @@ function logSegmentDiag(reason, diag) {
       : '-',
     段內換人: diag.spk ? diag.spk.length - 1 : '-',
     前段間隔: diag.pre ? `${diag.pre[0]}ms/${diag.pre[1] ?? '-'}dB 安靜${diag.pre[2] ?? '-'}/${diag.pre[3] ?? '-'}ms` : '-',
+    前文試算: diag.cxN != null
+      ? `${diag.cxN}句/${diag.cxCh}字 語者${diag.cxSpk}${diag.cxLbl ? '(標籤)' : ''}` +
+        ` 間隔[${diag.cxAge.join(',')}]ms 排除(過期${diag.cxDrop[0]}/字數${diag.cxDrop[1]}/句數${diag.cxDrop[2]})` +
+        ` #${diag.seg}${diag.cxKeep ? '' : '(不記)'}${diag.segSpk != null ? ` 語者${diag.segSpk}:${diag.spkPct}%/${diag.spkCov}%` : ''}` +
+        `${diag.cxClk ? ' 頁面時鐘' : ''}`
+      : '-',
     明細: gaps.map(g => `${g[0]}字/${g[1]}ms/${g[2] ?? '-'}dB/安靜${g[3] ?? '-'}/${g[4] ?? '-'}ms`).join(' ') || '（無時間戳或全程無停頓）'
   });
 }
@@ -658,6 +805,7 @@ function flushSentenceBuffer(onTranscriptUpdate, reason, cut, { keepNonFinal = f
 
   const contextText = buildContextText();
   const diag = buildSegmentDiag(cut, merged.length, contextText?.length ?? 0, finalTokens, finalMsgCount);
+  Object.assign(diag, evaluateSpeakerContext(cut, merged, finalTokens, segSpeakerTokens));
   logSegmentDiag(reason, diag);
 
   if (onTranscriptUpdate && !punctuationOnly) {
@@ -706,6 +854,10 @@ function flushBySoftSplit(onTranscriptUpdate) {
   finalTokens = finalTokens
     .filter(t => t.atChar >= cutAt)
     .map(t => ({ ...t, atChar: t.atChar - cutAt }));
+  const sentSpeakerTokens = segSpeakerTokens.filter(t => t.atChar < cutAt);
+  segSpeakerTokens = segSpeakerTokens
+    .filter(t => t.atChar >= cutAt)
+    .map(t => ({ ...t, atChar: t.atChar - cutAt }));
 
   finalizedText = finalizedText.slice(cutIndex + 1);
 
@@ -713,6 +865,7 @@ function flushBySoftSplit(onTranscriptUpdate) {
   const contextText = buildContextText();
 
   const diag = buildSegmentDiag('soft', merged.length, contextText?.length ?? 0, sentTokens, finalMsgCount);
+  Object.assign(diag, evaluateSpeakerContext('soft', merged, sentTokens, sentSpeakerTokens));
   logSegmentDiag("軟性斷句", diag);
 
   // 切出來的一段送去翻譯，但畫面保留累積的全文。
@@ -879,6 +1032,8 @@ export async function switchSonioxMic() {
   mediaStreamSource.connect(highpassNode);
   globalStream = stream;
   watchMicEnded(stream, sessionId);
+  // 換了音源，前面講話的未必是同一群人。
+  resetSpeakerContext();
 
   try { oldSource?.disconnect(); } catch { /* 已經斷開 */ }
   oldStream?.getTracks().forEach(t => t.stop());
@@ -1037,6 +1192,8 @@ async function connectSocket(sessionId, authInfo = null) {
       isConfigured = true;
       // 新 stream 的時間軸從 0 開始，音量紀錄也跟著重來（要在補送之前）。
       resetLevelTimeline(audioContext?.sampleRate || 16000);
+      // 語者編號和時間軸都換了一套，舊的歷史對不上。接回同一條 stream 時不會走到這裡。
+      resetSpeakerContext();
       notifyStatusChange("Soniox に接続しました。");
 
       // 連線前（與斷線期間）存下的音訊補送
@@ -1287,6 +1444,12 @@ function handleSonioxMessage(received, onTranscriptUpdate) {
             spk: token.speaker ?? null
           });
         }
+        // 語者投票用。時間戳缺了也要算，所以跟 finalTokens 分開記。
+        segSpeakerTokens.push({
+          atChar: finalizedText.length,
+          len: contentLength(tokenText),
+          spk: token.speaker ?? null
+        });
         if (!countedThisMessage) {
           finalMsgCount++;
           countedThisMessage = true;
@@ -1364,6 +1527,7 @@ export async function startSoniox(langId, onTranscriptUpdate, handlers = {}) {
   retryCount = 0;
   pendingAudioChunks = [];
   resetTranscriptBuffers();
+  resetSpeakerContext();
 
   try {
     globalStream = await openMicStream();
@@ -1402,6 +1566,7 @@ export function stopSoniox(options = {}) {
   // 停止前 flush 殘留文字。跟 endpoint 走同一條路：軟性斷句送出過的前半部要留在字幕上，
   // 也要當成前文附上，不然停止的那一刻畫面會縮成只剩後半段。
   flushSentenceBuffer(globalOnTranscriptUpdate, "停止前殘留", 'stop');
+  resetSpeakerContext();
 
   isRunning = false;
   retryCount = 0;
