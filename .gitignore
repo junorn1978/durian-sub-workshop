@@ -8,3 +8,4 @@ ARCHITECTURE.md
 # Local launch scripts
 localhost*.bat
 *localhost*.bat
+*debug*.bat
