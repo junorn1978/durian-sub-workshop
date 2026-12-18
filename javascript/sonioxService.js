@@ -502,16 +502,17 @@ function gapLevels(fromMs, toMs) {
   return [levelDb(fromMs, toMs, 0.5), ...quiet];
 }
 
-/* ---- 跨句前文（依語者）的事前評估 ----
+/* ---- 跨句前文（依語者）----
  *
- * 想改成仿 hamham即時翻譯 的做法：最近幾句不分語者都當前文，兩個人以上時才加語者標籤。
- * 但目前前文只在軟性斷句時才帶（見 buildContextText），改了之後帶前文的請求會從 1～2%
- * 變成大多數，Gemini 會不會把前文翻進去、念留言會不會帶偏，都得先看實際的量。
+ * 仿 hamham即時翻譯 的做法：最近幾句不分語者都當前文（contextLines），兩個人以上時才加語者標籤。
+ * 原本前文只在軟性斷句時才帶（buildContextText），跨 endpoint 不帶，怕前一句是念的留言。
+ * v3.1.68 先只把「會帶哪幾句」寫進 diag 觀察：單人時不會出現標籤；念留言多半跟著回應，
+ * 下一句反而要靠它才看得懂；被 endpoint 切成兩半的句子，後半段要靠前文才翻得對。v3.1.69 起實際送出。
  *
- * 所以這一段只算「如果改了會帶哪幾句」，結果寫進 diag，實際送出的前文完全不變。
- * 歷史裡只存字數、語者與時間，不存原文：還沒要送，就不必多留一份
- * （第二階段要送時再存遮蔽後的原文）。
+ * 歷史存的是原文（還沒遮蔽）。Ray mode 的遮蔽在 speechCapture 送出前逐句做，
+ * 這樣中途切換 Ray mode 也不必清歷史。
  *
+ *   SPEAKER_CONTEXT_ENABLED：false 時只算不送（回到 v3.1.68 的行為），出問題時關這裡。
  *   SPK_CTX_MAX_AGE_MS：前一句結束到這一句開始超過這麼久就不帶（音訊時間軸）。
  *   SPK_CTX_MAX_LINES：最多帶幾句。
  *   SPK_CTX_BUDGET_CHARS：合計字數上限。整句取捨不截斷——截掉句首常常剛好切掉主詞。
@@ -519,6 +520,7 @@ function gapLevels(fromMs, toMs) {
  *   SPK_CTX_MIN_PURITY：一段裡最多票的語者佔幾成以上，才算知道是誰講的。
  *     不到的照樣當前文，只是不算進語者人數，也就不會因此加標籤。
  */
+const SPEAKER_CONTEXT_ENABLED = true;
 const SPK_CTX_MAX_AGE_MS = 15000;
 const SPK_CTX_MAX_LINES = 3;
 const SPK_CTX_BUDGET_CHARS = 150;
@@ -529,10 +531,13 @@ const SPK_CTX_HISTORY_CUTS = new Set(['endpoint', 'soft', 'maxlen']);
 // 去掉空白與標點後還剩幾個字，才當成一句前文。「うん。」這種會佔掉句數，「。」單獨一段更沒有意義。
 const SPK_CTX_MIN_CHARS = 2;
 const NON_CONTENT_PATTERN = /[\s、。，,.．！？!?…・「」『』（）()〜~ー－-]/g;
+// 附和也不當前文：v3.1.68 的紀錄裡「うん。」「うーん。」約佔 1 成，常常佔掉 3 句裡的一句。
+// 比對的是去掉空白・標點・長音之後的字，所以「うーん」是「うん」、「ふーん」是「ふん」。
+const FILLER_PATTERN = /^(?:う+ん*|ん+|(?:うん)+|はい+|ええ|へえ?|ふん|あ+|お+|ほう|そう)$/;
 
 // 這一段已確認、有字的 token 的語者。finalTokens 只收有時間戳的，投票要連沒有時間戳的一起算。
 let segSpeakerTokens = [];     // { atChar, len, spk }，len 是去掉空白標點後的字數
-let spkCtxHistory = [];        // { seg, chars, speaker, startMs, endMs, at }，舊到新
+let spkCtxHistory = [];        // { seg, text, chars, speaker, startMs, endMs, at }，舊到新
 // 段落流水號。整個頁面只往上加不歸零，所以 cxIds 不會跟別條 stream 的段落搞混。
 let segCounter = 0;
 
@@ -570,8 +575,8 @@ function voteSegmentSpeaker(spkTokens) {
 }
 
 /**
- * 算出這一段「如果照 hamham 的做法」會帶哪幾句前文，回傳要併進 diag 的欄位；
- * 符合條件的話把這一段記進歷史。順序是先選再記，自己不會選到自己。
+ * 選出這一段要帶的前文，符合條件的話把這一段記進歷史。順序是先選再記，自己不會選到自己。
+ * 回傳 fields（併進 diag）與 context（送去翻譯的 contextLines／speaker，沒有前文時為 null）。
  *
  * @param {string} cut
  * @param {string} text - 送出去的這一段（已去掉日文空白）
@@ -616,9 +621,11 @@ function evaluateSpeakerContext(cut, text, timedTokens, spkTokens) {
   const speakers = new Set(picked.map(p => p.h.speaker).filter(s => s != null));
   if (confident != null) speakers.add(confident);
 
-  const keep = SPK_CTX_HISTORY_CUTS.has(cut) && contentLength(text) >= SPK_CTX_MIN_CHARS;
+  const content = String(text || '').replace(NON_CONTENT_PATTERN, '');
+  const keep = SPK_CTX_HISTORY_CUTS.has(cut) && Array.from(content).length >= SPK_CTX_MIN_CHARS
+    && !FILLER_PATTERN.test(content);
   if (keep) {
-    spkCtxHistory.push({ seg, chars: text.length, speaker: confident, startMs, endMs, at: now });
+    spkCtxHistory.push({ seg, text, chars: text.length, speaker: confident, startMs, endMs, at: now });
     if (spkCtxHistory.length > SPK_CTX_HISTORY_KEEP) spkCtxHistory.shift();
   }
 
@@ -639,7 +646,17 @@ function evaluateSpeakerContext(cut, text, timedTokens, spkTokens) {
     fields.spkPct = Math.round(vote.purity * 100);
     fields.spkCov = Math.round(vote.coverage * 100);
   }
-  return fields;
+
+  // 標籤只在兩個人以上時才加；一個人時只送原文，少一個讓模型猜的變數。
+  const labeled = fields.cxLbl === 1;
+  const context = SPEAKER_CONTEXT_ENABLED && picked.length > 0
+    ? {
+        contextLines: picked.map(p => ({ text: p.h.text, speaker: labeled ? p.h.speaker : null })),
+        speaker: labeled ? confident : null,
+      }
+    : null;
+  if (context) fields.cxSent = 1;
+  return { fields, context };
 }
 
 /**
@@ -805,11 +822,12 @@ function flushSentenceBuffer(onTranscriptUpdate, reason, cut, { keepNonFinal = f
 
   const contextText = buildContextText();
   const diag = buildSegmentDiag(cut, merged.length, contextText?.length ?? 0, finalTokens, finalMsgCount);
-  Object.assign(diag, evaluateSpeakerContext(cut, merged, finalTokens, segSpeakerTokens));
+  const { fields, context } = evaluateSpeakerContext(cut, merged, finalTokens, segSpeakerTokens);
+  Object.assign(diag, fields);
   logSegmentDiag(reason, diag);
 
   if (onTranscriptUpdate && !punctuationOnly) {
-    onTranscriptUpdate(display, true, true, { translateSource: merged, contextText, diag });
+    onTranscriptUpdate(display, true, true, { translateSource: merged, contextText, ...context, diag });
   }
 
   resetTranscriptBuffers();
@@ -865,14 +883,15 @@ function flushBySoftSplit(onTranscriptUpdate) {
   const contextText = buildContextText();
 
   const diag = buildSegmentDiag('soft', merged.length, contextText?.length ?? 0, sentTokens, finalMsgCount);
-  Object.assign(diag, evaluateSpeakerContext('soft', merged, sentTokens, sentSpeakerTokens));
+  const { fields, context } = evaluateSpeakerContext('soft', merged, sentTokens, sentSpeakerTokens);
+  Object.assign(diag, fields);
   logSegmentDiag("軟性斷句", diag);
 
   // 切出來的一段送去翻譯，但畫面保留累積的全文。
   displayCarryText += merged;
   log.debug("軟性斷句", { 送出翻譯: merged, 殘留: finalizedText.length, 前文: contextText?.length ?? 0 });
   if (onTranscriptUpdate) {
-    onTranscriptUpdate(buildDisplayText(), true, true, { translateSource: merged, contextText, diag });
+    onTranscriptUpdate(buildDisplayText(), true, true, { translateSource: merged, contextText, ...context, diag });
   }
   return true;
 }

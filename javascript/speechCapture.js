@@ -422,6 +422,19 @@ async function handleCloudTranscript(text, isFinal, shouldTranslate, currentLang
   const contextText = rawContext && isRayModeActive()
     ? (processRayModeTranscript(rawContext, currentLang).trim() || null)
     : rawContext;
+  // 多句前文（sonioxService 的 contextLines）也逐句遮蔽。遮完不剩的句子拿掉，
+  // 一句都不剩就當作沒有；語者標籤跟著句子走，不受遮蔽影響。
+  const contextLines = Array.isArray(parts.contextLines)
+    ? parts.contextLines
+        .map(l => ({
+          text: (isRayModeActive() ? processRayModeTranscript(l.text, currentLang) : l.text).trim(),
+          speaker: l.speaker ?? null
+        }))
+        .filter(l => l.text)
+    : [];
+  const contextInfo = contextLines.length > 0
+    ? { contextLines, speaker: parts.speaker ?? null }
+    : null;
 
   if (!isFinal) { processedText = wrapWithNoteByAlignment(processedText, symbolType); }
   if (processedText.trim() !== '') { updateSourceText(processedText.replace(/[、。？\s]+/g, ' ').trim()); }
@@ -434,9 +447,9 @@ async function handleCloudTranscript(text, isFinal, shouldTranslate, currentLang
     if (textToTranslate) {
       log.info(`收到 ${symbolType} 指令，執行翻譯:`, textToTranslate);
 
-      // 前文由 Soniox 端決定（軟性斷句時才有）。這裡不自行累積：
-      // endpoint 之間的前後段未必是同一個人說的話。
-      sendTranslationRequest(textToTranslate, contextText, currentLang, parts.diag ?? null);
+      // 前文由 Soniox 端決定：contextText 是軟性斷句的前半部，contextInfo 是最近幾句（可能帶語者）。
+      // 後端有 contextLines 時優先用它，兩者不會一起放進 prompt。
+      sendTranslationRequest(textToTranslate, contextText, currentLang, parts.diag ?? null, contextInfo);
       // 顯示文字在上面已經更新過了。這裡再以 textToTranslate 覆蓋的話，
       // 軟性斷句時畫面會只剩下切出來的那一段。
       armIdleClear();
